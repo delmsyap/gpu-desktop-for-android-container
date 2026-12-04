@@ -205,14 +205,18 @@ files/icons/
 ## 怎么用
 
 ```bash
-# 1. 编译 fakepci
-gcc -shared -fPIC -o fakepci.so files/local-lib/electron-shim/fakepci.c
+# 1. 编译并安装 PCI shim
+mkdir -p /root/.local/lib/electron-shim
+gcc -shared -fPIC -o /root/.local/lib/electron-shim/fakepci.so files/local-lib/electron-shim/fakepci.c
+cp files/local-lib/electron-shim/fake-pci-devices /root/.local/lib/electron-shim/
 
-# 2. GPU 环境
-source files/desktop-env/gpu.sh
+# 2. 安装启动脚本
+mkdir -p /root/.config/desktop-env
+cp files/desktop-env/gpu.sh files/desktop-env/electron-gpu.sh /root/.config/desktop-env/
+cp files/local-lib/electron-shim/electron-wrap /root/.local/lib/electron-shim/
 
-# 3. 拉起某个 Electron 应用(自动识别版本选档)
-files/desktop-env/electron-gpu.sh /path/to/app
+# 3. 按真实可执行文件路径启动 Electron 应用
+DISPLAY=:0 /root/.local/lib/electron-shim/electron-wrap /path/to/app
 
 # 4. 光标: 先造大图主题, 再同步到 X 层
 tools/make-hidpi-cursor.py vintage vintage-hidpi 24,32,48,64,96,128
@@ -221,40 +225,25 @@ files/desktop-env/cursor-sync.sh :1 :2
 
 ### 完整示例：OpenBot (Electron, linux-arm64-unpacked)
 
-OpenBot 是打包好的 Electron 应用，按上面的三步走：
+OpenBot 是打包好的 Electron 应用。先按上面的步骤安装 shim 和启动脚本，再运行：
 
 ```bash
-# 0. 把 fakepci.shim 装到用户级目录(电子应用要 LD_PRELOAD 它)
-mkdir -p /root/.local/lib/electron-shim
-cp files/local-lib/electron-shim/fakepci.so files/local-lib/electron-shim/fake-pci-devices /root/.local/lib/electron-shim/
-
-# 1. GPU 环境
-source files/desktop-env/gpu.sh
-
-# 2. 启动 OpenBot(带 fakepci + GPU 参数, DISPLAY 指向已在跑的 X 服务)
-export DISPLAY=:0
-export LD_PRELOAD=/root/.local/lib/electron-shim/fakepci.so
-export FAKE_PCI_FILE=/root/.local/lib/electron-shim/fake-pci-devices
-cd ~/openbot/dist/linux-arm64-unpacked
-./openbot --no-sandbox --disable-dev-shm-usage --ignore-gpu-blocklist
+DISPLAY=:0 ELECTRON_SCALE=1 OPENBOT_DISABLE_GPU=0 ELECTRON_GPU=kgsl \
+MESA_LOADER_DRIVER_OVERRIDE=kgsl EGL_PLATFORM=x11 \
+/root/.local/lib/electron-shim/electron-wrap \
+/home/delms/openbot/dist/linux-arm64-unpacked/openbot --password-store=gnome-libsecret
 ```
 
 要点：
-- **`fakepci` 不可省。** 不带它，GPU 进程死在 `pcilib: Cannot open /proc/bus/pci/devices`(SELinux 拦)，`exit_code=256` 循环重启，应用最终退出。带后 pcilib 错误从十几条降到 0，GPU 崩溃为 0。
-- `electron-gpu.sh` 自动分档：≤144 代走 kgsl 真硬件，≥145 代走 `swsafe` 软渲染，识别不出版本走 `safe` 兜底。OpenBot 自带的 Chromium 会按版本自动对应，无需手动选参数。
+- **`fakepci` 不可省。** `electron-wrap` 会加载它，供 Chromium GPU 进程读取 PCI 设备信息。
+- OpenBot 自带 Chromium 156。此启动方式已实测启用 KGSL 硬件加速：GPU 进程持有 `/dev/kgsl-3d0` 文件描述符，持续运行超过两分钟且没有 GPU 崩溃。
+- **`ELECTRON_SCALE=1`** 关闭包装脚本默认的 1.5 倍缩放。**`OPENBOT_DISABLE_GPU=0`** 关闭 OpenBot 自身的 GPU 禁用标记。
 - **`--no-sandbox --disable-dev-shm-usage`** 是 proot 假 root 下的必备项(chrome-sandbox 需要 setuid root，`/dev/shm` 被绑成了 `/root`)。
-- **`DISPLAY=:0`** 需指向一个已在跑的 X 服务(`/tmp/.X11-unix/X0` 存在)，否则窗口无处落地，进程会秒退。
-- 软件渲染备选：加上 `--disable-gpu` 走 SwiftShader，牺牲性能换稳定。
+- **`DISPLAY=:0`** 必须指向正在运行的 X 服务。
 
 非致命噪声(可忽略)：`dbus` 连不上系统总线(`/run/dbus/system_bus_socket` 不存在)、keyring/登录相关警告，不影响应用启动。
 
-如果想让 `electron-wrap`/`electron-gpu.sh` 直接管 OpenBot，把 `files/desktop-env/*.sh` 拷贝/软链到 `/root/.config/desktop-env/`（该脚本读配置的固定路径），再用：
-
-```bash
-files/local-lib/electron-shim/electron-wrap ~/openbot/dist/linux-arm64-unpacked/openbot
-```
-
-`electron-wrap` 会 source `gpu.sh` + `electron-gpu.sh`，自动选档并注入 `ELECTRON_GPU_FLAGS`，再 `exec` 真正的二进制。
+系统 D-Bus 未运行时，`openbot://` 协议链接可能无法注册。`electron-wrap` 会加载 `/root/.config/desktop-env/gpu.sh` 和 `electron-gpu.sh`，注入 Chromium 基础参数及 GPU 配置，再执行应用。自动档对 Chromium 145 及以上默认采用 SwiftShader；OpenBot 命令显式启用已验证的 KGSL 路径。
 
 --- 
 
@@ -631,15 +620,11 @@ source files/desktop-env/apps.sh
 python3 tools/make-hidpi-cursor.py Adwaita Adwaita-hidpi 24,32,48,64,96,128
 files/desktop-env/cursor-sync.sh :1 :2
 
-# 3. 启动 OpenBot（Electron，带 fakepci + GPU 参数）
-cd ~/openbot/dist/linux-arm64-unpacked
-# ★把 fakepci 只挂到 Electron 本身，别挂到 python/bash/mpv/vlc，否则会报库不可访问
-export LD_PRELOAD=/root/.local/lib/electron-shim/fakepci.so
-export FAKE_PCI_FILE=/root/.local/lib/electron-shim/fake-pci-devices
-./openbot --no-sandbox --disable-dev-shm-usage --ignore-gpu-blocklist
-# 启动后立刻 unset，别让 fakepci 污染后续的 python/bash/cp/mpv/vlc
-unset LD_PRELOAD FAKE_PCI_FILE
-# 软件渲染备选：追加 --disable-gpu
+# 3. 启动 OpenBot（包装器只给 Electron 进程加载 fakepci）
+ELECTRON_SCALE=1 OPENBOT_DISABLE_GPU=0 ELECTRON_GPU=kgsl \
+MESA_LOADER_DRIVER_OVERRIDE=kgsl EGL_PLATFORM=x11 \
+/root/.local/lib/electron-shim/electron-wrap \
+/home/delms/openbot/dist/linux-arm64-unpacked/openbot --password-store=gnome-libsecret
 ```
 
 **非致命噪声（可忽略）**：`dbus` 连不上系统总线 `/run/dbus/system_bus_socket`、keyring/登录相关警告，不影响应用启动。

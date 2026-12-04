@@ -189,19 +189,39 @@ files/icons/
 ## Usage
 
 ```bash
-# 1. build fakepci
-gcc -shared -fPIC -o fakepci.so files/local-lib/electron-shim/fakepci.c
+# 1. build and install the PCI shim
+mkdir -p /root/.local/lib/electron-shim
+gcc -shared -fPIC -o /root/.local/lib/electron-shim/fakepci.so files/local-lib/electron-shim/fakepci.c
+cp files/local-lib/electron-shim/fake-pci-devices /root/.local/lib/electron-shim/
 
-# 2. GPU environment
-source files/desktop-env/gpu.sh
+# 2. install the launcher scripts
+mkdir -p /root/.config/desktop-env
+cp files/desktop-env/gpu.sh files/desktop-env/electron-gpu.sh /root/.config/desktop-env/
+cp files/local-lib/electron-shim/electron-wrap /root/.local/lib/electron-shim/
 
-# 3. launch an Electron app (version detected, tier chosen automatically)
-files/desktop-env/electron-gpu.sh /path/to/app
+# 3. launch an Electron app by its executable path
+DISPLAY=:0 /root/.local/lib/electron-shim/electron-wrap /path/to/app
 
 # 4. cursors: build the large-image theme, then push it to the X layer
 tools/make-hidpi-cursor.py vintage vintage-hidpi 24,32,48,64,96,128
 files/desktop-env/cursor-sync.sh :1 :2
 ```
+
+### Complete example: OpenBot (Electron, linux-arm64-unpacked)
+
+OpenBot bundles Electron. After installing the shim and launcher scripts above, start it on an active X display:
+
+```bash
+DISPLAY=:0 ELECTRON_SCALE=1 OPENBOT_DISABLE_GPU=0 ELECTRON_GPU=kgsl \
+MESA_LOADER_DRIVER_OVERRIDE=kgsl EGL_PLATFORM=x11 \
+/root/.local/lib/electron-shim/electron-wrap \
+/home/delms/openbot/dist/linux-arm64-unpacked/openbot --password-store=gnome-libsecret
+```
+
+- `electron-wrap` loads `fakepci` for Chromium's GPU process and adds the proot-required `--no-sandbox` and `--disable-dev-shm-usage` flags.
+- OpenBot bundles Chromium 156. This launch was verified with KGSL hardware acceleration: the GPU process held `/dev/kgsl-3d0` descriptors and ran for over two minutes without GPU crashes.
+- `ELECTRON_SCALE=1` prevents the wrapper's default 1.5× UI scaling. `OPENBOT_DISABLE_GPU=0` clears OpenBot's GPU-disable marker.
+- `DISPLAY=:0` must point to a running X server. If system D-Bus is unavailable, `openbot://` links may not register.
 
 ---
 
