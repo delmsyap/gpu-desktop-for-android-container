@@ -128,6 +128,8 @@ Chromium 各代对 `--use-gl` 的实现允许列表不同，一套参数不可�
 | **≥ 145** | `swsafe` | 同上，另加 `--enable-unsafe-swiftshader` | SwiftShader 软渲染，稳定不崩 |
 | **识别不出** | `safe` | 不传 `--use-gl`，加 `--ignore-gpu-blocklist` | 跟随 Chromium 自身判定 |
 
+这是保守自动档，不代表硬件能力上限。OpenBot 0.82 自带 Chromium 156，显式设 `ELECTRON_GPU=kgsl` 后已实测使用 KGSL；其他新版本仍需逐个验证。
+
 另有 `off` / `full` / `egl` 三档供手动排障。`ELECTRON_FAKEPCI=0` 可临时关掉 shim。
 
 > [!CAUTION]
@@ -236,14 +238,32 @@ MESA_LOADER_DRIVER_OVERRIDE=kgsl EGL_PLATFORM=x11 \
 
 要点：
 - **`fakepci` 不可省。** `electron-wrap` 会加载它，供 Chromium GPU 进程读取 PCI 设备信息。
-- OpenBot 自带 Chromium 156。此启动方式已实测启用 KGSL 硬件加速：GPU 进程持有 `/dev/kgsl-3d0` 文件描述符，持续运行超过两分钟且没有 GPU 崩溃。
+- OpenBot 0.82 自带 Chromium 156。自动档仍选 SwiftShader；显式设 `ELECTRON_GPU=kgsl` 后已实测启用 KGSL，GPU 进程持有 `/dev/kgsl-3d0` 文件描述符，持续运行超过两分钟且没有 GPU 崩溃。
 - **`ELECTRON_SCALE=1`** 关闭包装脚本默认的 1.5 倍缩放。**`OPENBOT_DISABLE_GPU=0`** 关闭 OpenBot 自身的 GPU 禁用标记。
 - **`--no-sandbox --disable-dev-shm-usage`** 是 proot 假 root 下的必备项(chrome-sandbox 需要 setuid root，`/dev/shm` 被绑成了 `/root`)。
 - **`DISPLAY=:0`** 必须指向正在运行的 X 服务。
 
 非致命噪声(可忽略)：`dbus` 连不上系统总线(`/run/dbus/system_bus_socket` 不存在)、keyring/登录相关警告，不影响应用启动。
 
-系统 D-Bus 未运行时，`openbot://` 协议链接可能无法注册。`electron-wrap` 会加载 `/root/.config/desktop-env/gpu.sh` 和 `electron-gpu.sh`，注入 Chromium 基础参数及 GPU 配置，再执行应用。自动档对 Chromium 145 及以上默认采用 SwiftShader；OpenBot 命令显式启用已验证的 KGSL 路径。
+桌面外启动时，`electron-wrap` 会从同一 `DISPLAY` 的 `xfsettingsd` 获取 XFCE 会话 D-Bus 地址，避免 Electron 自动创建独立会话总线。`openbot://` 注册走 XDG 桌面协议关联，不依赖系统 D-Bus。首次启动未注册时，可手动添加处理程序：
+
+```bash
+mkdir -p ~/.local/share/applications
+cat > ~/.local/share/applications/openbot.desktop <<'EOF'
+[Desktop Entry]
+Type=Application
+Name=OpenBot
+Exec=/usr/bin/env ELECTRON_SCALE=1 OPENBOT_DISABLE_GPU=0 ELECTRON_GPU=kgsl MESA_LOADER_DRIVER_OVERRIDE=kgsl EGL_PLATFORM=x11 /root/.local/lib/electron-shim/electron-wrap /home/delms/openbot/dist/linux-arm64-unpacked/openbot %u
+Terminal=false
+NoDisplay=true
+DBusActivatable=false
+MimeType=x-scheme-handler/openbot;
+EOF
+xdg-mime default openbot.desktop x-scheme-handler/openbot
+update-desktop-database ~/.local/share/applications
+```
+
+用 `xdg-mime query default x-scheme-handler/openbot` 检查当前处理程序。`electron-wrap` 还会加载 `/root/.config/desktop-env/gpu.sh` 和 `electron-gpu.sh`，注入 Chromium 基础参数及 GPU 配置，再执行应用。系统 D-Bus 本身仍未由本仓启动；依赖系统总线的 keyring 功能可能不可用。
 
 --- 
 
@@ -340,7 +360,7 @@ A/B（视频窗固定 1920×1080，3 轮交替 ±0.06fps，另 4 次独立复现
 | 问题 | 状态 |
 | :-- | :-- |
 | 播放器黑帧 | 上文列出的呈现路径调整在历史 6 组 × 320 帧测试中均为 0 事件；其他素材及 Android surface 重建场景仍需单独复验，不能据此判定所有黑屏已解决。 |
-| Chrome 148 硬件路径 | 此前测试受 DRM render node 的 `EACCES` 阻挡，未验证恢复。 |
+| Chrome 148 硬件路径 | 该构建此前受 DRM render node 的 `EACCES` 阻挡，仍未验证恢复；OpenBot Chromium 156 显式 KGSL 路径已单独验证。 |
 | VNC 侧 Vulkan swapchain | 已有补丁的历史测试慢 3.4 倍，当前配方使用 `MESA_VK_WSI_DEBUG=sw`。 |
 
 ---
@@ -379,7 +399,7 @@ source files/desktop-env/gpu.sh
 
 **作用**：读应用自带二进制的 Chrome 大版本（按 `路径|大小|mtime` 的 md5 缓存到 `~/.cache/electron-gpu`，二进制一换 key 自然失效），自动选档：
   - `≤144` → `kgsl`：不传 `--use-gl`，只加 `--ignore-gpu-blocklist`，配合 fakepci 吃真硬件。
-  - `≥145` → `swsafe`：加 `--enable-unsafe-swiftshader`（Chrome ≥125 硬要求，否则 GPU 进程静默退出），走 SwiftShader 软渲染，稳定不崩。
+  - `≥145` → `swsafe`：保守自动回退；加 `--enable-unsafe-swiftshader`（Chrome ≥125 硬要求），走 SwiftShader。OpenBot Chromium 156 显式 `ELECTRON_GPU=kgsl` 已验证硬件路径。
   - 识别不出版本 → `safe`：不传 `--use-gl`，加 `--ignore-gpu-blocklist`，兜底。
   另外可手动选 `off`（无 GPU 无光栅化）、`full`（激进光栅化/零拷贝，慎用，148 代 `--gpu-testing-*` 会起不来）、`egl`（仅排障，有害）。
 
@@ -627,7 +647,7 @@ MESA_LOADER_DRIVER_OVERRIDE=kgsl EGL_PLATFORM=x11 \
 /home/delms/openbot/dist/linux-arm64-unpacked/openbot --password-store=gnome-libsecret
 ```
 
-**非致命噪声（可忽略）**：`dbus` 连不上系统总线 `/run/dbus/system_bus_socket`、keyring/登录相关警告，不影响应用启动。
+**非致命噪声（可忽略）**：`dbus` 连不上系统总线 `/run/dbus/system_bus_socket`、keyring/登录相关警告，不影响应用启动。系统总线仍未由本仓启动；这不影响 `openbot://` 的 XDG 协议关联。
 
 **风险点**：`electron-wrap`、`mpv-wrap`、`vlc-wrap`、`present-run` 依赖的 symlink 和内层二进制（`~/.local/bin/`、`/root/.local/lib/` 下）需手动建好才能用；`:0`/`:1`/`:2` 必须有一个活着的 X 服务（`/tmp/.X11-unix/X< n >` 存在），否则窗口无处落地，进程秒退。
 

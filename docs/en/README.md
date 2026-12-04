@@ -117,6 +117,8 @@ Chromium generations differ in which `--use-gl` implementations they allow, so n
 
 There are also `off` / `full` / `egl` tiers for manual debugging. `ELECTRON_FAKEPCI=0` disables the shim.
 
+This is a conservative automatic default, not a hardware ceiling. OpenBot 0.82 bundles Chromium 156 and was verified with KGSL when explicitly launched with `ELECTRON_GPU=kgsl`; validate other newer builds individually.
+
 > [!CAUTION]
 > **`--use-gl=egl` looks harmless and isn't.** Adding it on Chrome 120 *dropped* the app from real hardware to SwiftShader, with three crashes along the way. So the right answer for the `safe` tier is to **pass nothing** and let Chromium decide.
 >
@@ -219,9 +221,15 @@ MESA_LOADER_DRIVER_OVERRIDE=kgsl EGL_PLATFORM=x11 \
 ```
 
 - `electron-wrap` loads `fakepci` for Chromium's GPU process and adds the proot-required `--no-sandbox` and `--disable-dev-shm-usage` flags.
-- OpenBot bundles Chromium 156. This launch was verified with KGSL hardware acceleration: the GPU process held `/dev/kgsl-3d0` descriptors and ran for over two minutes without GPU crashes.
+- OpenBot 0.82 bundles Chromium 156. The automatic tier still selects SwiftShader; explicitly setting `ELECTRON_GPU=kgsl` was verified to use KGSL, with `/dev/kgsl-3d0` descriptors held by the GPU process for over two minutes without GPU crashes.
 - `ELECTRON_SCALE=1` prevents the wrapper's default 1.5× UI scaling. `OPENBOT_DISABLE_GPU=0` clears OpenBot's GPU-disable marker.
-- `DISPLAY=:0` must point to a running X server. If system D-Bus is unavailable, `openbot://` links may not register.
+- `DISPLAY=:0` must point to a running X server. When launched outside the desktop shell, `electron-wrap` obtains the XFCE session bus address from `xfsettingsd` on the same display. Linux `openbot://` registration uses the XDG desktop association, not the system bus. If first launch did not register it, create `~/.local/share/applications/openbot.desktop` with `MimeType=x-scheme-handler/openbot;`, `DBusActivatable=false`, and this `Exec` value, then run `xdg-mime default openbot.desktop x-scheme-handler/openbot`:
+
+  ```ini
+  Exec=/usr/bin/env ELECTRON_SCALE=1 OPENBOT_DISABLE_GPU=0 ELECTRON_GPU=kgsl MESA_LOADER_DRIVER_OVERRIDE=kgsl EGL_PLATFORM=x11 /root/.local/lib/electron-shim/electron-wrap /home/delms/openbot/dist/linux-arm64-unpacked/openbot %u
+  ```
+
+The system D-Bus is still not started by this repo, so keyring services that need it may remain unavailable.
 
 ---
 
@@ -230,7 +238,7 @@ MESA_LOADER_DRIVER_OVERRIDE=kgsl EGL_PLATFORM=x11 \
 | Issue | Status |
 | :-- | :-- |
 | **Black frames in video players** | The presentation-path adjustments documented in the [Chinese README](../../README.md#已知问题) produced zero events in the historical 6 × 320-frame tests. Other media and Android surface-recreation scenarios still need separate verification; this does not establish that every black-screen issue is resolved. |
-| **Hardware path on Chrome 148** | Earlier tests were blocked by `EACCES` on the DRM render node; recovery has not been verified. |
+| **Hardware path on Chrome 148** | That build remains unverified after earlier `EACCES` failures on the DRM render node. OpenBot Chromium 156 was separately verified with explicit KGSL. |
 | **Vulkan swapchain on the VNC side** | A working patch exists but runs 3.4× slower; `MESA_VK_WSI_DEBUG=sw` is used instead. |
 
 ---

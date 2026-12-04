@@ -19,6 +19,7 @@
 #   GPU_OFF=1 / LIBGL_ALWAYS_SOFTWARE=1 → 禁用GPU，保留CPU软件绘制；优先于硬件档
 #   ELECTRON_GPU=off   → 禁用GPU及软件GL光栅器(原有排障档)
 #   ELECTRON_GPU=safe  → 默认: 伪造 PCI + 走默认 egl-angle(实测能吃到 kgsl)
+#   ELECTRON_GPU=kgsl  → 显式请求硬件档；新 Chromium 需按应用实测
 #   ELECTRON_GPU=full  → safe 再加激进参数(光栅化/零拷贝等)
 #   ELECTRON_FAKEPCI=0 → 单独关掉 PCI 伪造(排障用; 关掉后必然回到软件光栅)
 # ══════════════════════════════════════════════════════════════════════════════
@@ -95,10 +96,12 @@ fi
 
 # ── ★版本探测(2026-09-24, E-BF/E-BH): 不同 Chrome 代的要求【正好相反】, 必须按版本分流 ──
 #   144 及更早: fopen /proc/bus/pci/devices 成功后【直接 open /dev/kgsl-3d0】→ fakepci 就能吃硬件。
-#   148 起    : 改成【必须拿到 DRM render node fd】, 而本机 /dev/dri/renderD128 是 EACCES(SELinux 拒)
-#               → 全程不碰 kgsl, 固定报 gl=none, 加 --use-gl=angle / --use-angle=gl 都无效(报错一字不差)
-#               → 该代只能走软件, 且 Chrome ≥125 必须显式 --enable-unsafe-swiftshader 才允许回落 SwiftShader
-#                 (否则 GPU 进程静默 exit 1, 连日志都不打)。
+#   Chromium 148 旧测试: 需要 DRM render node fd, 本机 /dev/dri/renderD128 返回 EACCES,
+#               所以自动档采用软件回退。
+#   OpenBot Chromium 156 后续显式选 ELECTRON_GPU=kgsl 已验证可用；版本自动档是保守默认，
+#   不能据此断言所有较新 Chromium 都无法走 KGSL。
+#   Chrome ≥125 的 SwiftShader 回退必须显式加 --enable-unsafe-swiftshader，
+#   否则 GPU 进程静默 exit 1。
 #   ★调用方(包装脚本)需在 source 本文件【之前】定义 BIN 或 ELECTRON_BIN 指向真实可执行文件;
 #     拿不到就退回保守档, 绝不让应用起不来。
 #   ★缓存: 二进制动辄 200MB, 每次启动 strings 一遍会明显拖慢; 按 路径|device|inode|size|纳秒mtime|纳秒ctime 做 key 缓存,
@@ -119,7 +122,8 @@ _el_chrome_major() {   # $1=可执行文件 → 打印 major; 拿不到就打印
 _EL_MAJOR=$(_el_chrome_major "${ELECTRON_BIN:-${BIN:-}}")
 
 # 自动选档(显式设的 ELECTRON_GPU 优先, 见下面的 :-)
-#   ≤144 → kgsl(真硬件); ≥145 → swsafe(软件但可用); 探测不到 → safe(保守, 兼容一切)
+#   自动档: ≤144 → kgsl; ≥145 → swsafe; 探测不到 → safe。
+#   这是保守默认值，不是硬件上限；OpenBot Chromium 156 显式选 kgsl 已验证可用。
 if [ -n "$_EL_MAJOR" ] 2>/dev/null; then
   if [ "$_EL_MAJOR" -le 144 ] 2>/dev/null; then _EL_AUTO=kgsl; else _EL_AUTO=swsafe; fi
 else
@@ -137,14 +141,17 @@ case "$_EL_MODE" in
     ELECTRON_GPU_FLAGS="$_EL_BASE --disable-gpu --disable-software-rasterizer"
     ;;
   kgsl)
-    # ★真硬件档(≤144 代): 配合上面的 fakepci。实测 144 代 GPU 进程持有 /dev/kgsl-3d0 fd(2~3 个),
+    # ★真硬件档: 配合上面的 fakepci。自动档只给 ≤144 代；显式覆盖可测试更新版本。
+    #   OpenBot Chromium 156 显式选 kgsl 后，GPU 进程持有 /dev/kgsl-3d0 fd，
+    #   且持续运行超过两分钟无 GPU 崩溃。
+    #   实测 144 代 GPU 进程持有 /dev/kgsl-3d0 fd(2~3 个),
     #   130 代由 CDP 证实 renderer=ANGLE(Mesa, zink … Adreno 830v1 MESA_TURNIP) 且三项 feature enabled。
     #   ★【绝对不要加 --use-gl】: Chrome 144 只接受 (gl=egl-angle, angle=default), 传 egl 会被
     #     gl_factory.cc 拒掉 → Exiting GPU process → 回落 SwiftShader。
     ELECTRON_GPU_FLAGS="$_EL_BASE --ignore-gpu-blocklist"
     ;;
   swsafe)
-    # ★软件可用档(≥145/148 代): 硬件拿不到(要 DRM render node, 本机 EACCES), 至少把 GPU 进程救活。
+    # ★软件可用档(自动分给 ≥145 代): 适用于硬件初始化失败的 Chromium 构建。
     #   --enable-unsafe-swiftshader 是 Chrome ≥125 的硬要求, 不加则 GpuInit 静默失败 → 崩 3 次 → GL 全关。
     #   加了之后: 崩溃 0, WebGL/WebGPU/Canvas 从 disabled_off 变 unavailable_software(软件可用)。
     ELECTRON_GPU_FLAGS="$_EL_BASE --ignore-gpu-blocklist --enable-unsafe-swiftshader"

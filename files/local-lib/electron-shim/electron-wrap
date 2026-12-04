@@ -12,8 +12,30 @@
 # ══════════════════════════════════════════════════════════════════════
 set -u
 export DISPLAY="${DISPLAY:-:1}"
+
+# 缺少会话总线时，按 DISPLAY 借用 XFCE 总线，避免 Electron 自动拆出新总线。
+if [ -z "${DBUS_SESSION_BUS_ADDRESS:-}" ]; then
+  for _p in /proc/[0-9]*; do
+    _cmd=
+    IFS= read -r -d '' _cmd < "$_p/cmdline" 2>/dev/null || :
+    [ "${_cmd##*/}" = xfsettingsd ] || continue
+    _display= _bus=
+    while IFS= read -r _entry; do
+      case "$_entry" in
+        DISPLAY=*) _display=${_entry#DISPLAY=} ;;
+        DBUS_SESSION_BUS_ADDRESS=*) _bus=${_entry#DBUS_SESSION_BUS_ADDRESS=} ;;
+      esac
+    done < <(tr '\0' '\n' < "$_p/environ" 2>/dev/null)
+    if [ "$_display" = "$DISPLAY" ] && [ -n "$_bus" ]; then
+      export DBUS_SESSION_BUS_ADDRESS="$_bus"
+      break
+    fi
+  done
+  unset _p _cmd _display _bus _entry
+fi
+
 # ★2026-09-24: BIN 必须在 source electron-gpu.sh 【之前】取到 —— 那个脚本要按二进制的
-#   Chrome 版本自动选档(≤144 走真硬件 kgsl 档, ≥148 走软件 swsafe 档, 见 已验证事实 E-BF/E-BH)。
+#   Chrome 版本自动选档；OpenBot Chromium 156 显式选 kgsl 已另行实测可用。
 #   原来是先 source 再 BIN="$1", 探测不到版本只能回落保守档。
 [ $# -ge 1 ] || { echo "electron-wrap: 缺少可执行文件参数" >&2; exit 2; }
 BIN="$1"; shift
