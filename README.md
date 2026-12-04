@@ -613,6 +613,8 @@ tools/termux-clean.sh --apply  # 真正删除
 
 ```bash
 # 0. fakepci shim（只需一次）
+★先 unset，避免上次残留的 LD_PRELOAD 让 cp/python3 等非 Electron 二进制 segfault：
+unset LD_PRELOAD FAKE_PCI_FILE 2>/dev/null || true
 must run from repo root:
 cd /home/delms/gpu-desktop-for-android-container
 mkdir -p /root/.local/lib/electron-shim
@@ -626,7 +628,7 @@ source files/desktop-env/im.sh
 source files/desktop-env/apps.sh
 
 # 2. 光标（可选）
-python3 tools/make-hidpi-cursor.py vintage vintage-hidpi 24,32,48,64,96,128
+python3 tools/make-hidpi-cursor.py Adwaita Adwaita-hidpi 24,32,48,64,96,128
 files/desktop-env/cursor-sync.sh :1 :2
 
 # 3. 启动 OpenBot（Electron，带 fakepci + GPU 参数）
@@ -635,6 +637,8 @@ cd ~/openbot/dist/linux-arm64-unpacked
 export LD_PRELOAD=/root/.local/lib/electron-shim/fakepci.so
 export FAKE_PCI_FILE=/root/.local/lib/electron-shim/fake-pci-devices
 ./openbot --no-sandbox --disable-dev-shm-usage --ignore-gpu-blocklist
+# 启动后立刻 unset，别让 fakepci 污染后续的 python/bash/cp/mpv/vlc
+unset LD_PRELOAD FAKE_PCI_FILE
 # 软件渲染备选：追加 --disable-gpu
 ```
 
