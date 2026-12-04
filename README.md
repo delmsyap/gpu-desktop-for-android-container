@@ -219,6 +219,45 @@ tools/make-hidpi-cursor.py vintage vintage-hidpi 24,32,48,64,96,128
 files/desktop-env/cursor-sync.sh :1 :2
 ```
 
+### 完整示例：OpenBot (Electron, linux-arm64-unpacked)
+
+OpenBot 是打包好的 Electron 应用，按上面的三步走：
+
+```bash
+# 0. 把 fakepci.shim 装到用户级目录(电子应用要 LD_PRELOAD 它)
+mkdir -p /root/.local/lib/electron-shim
+cp files/local-lib/electron-shim/fakepci.so files/local-lib/electron-shim/fake-pci-devices /root/.local/lib/electron-shim/
+
+# 1. GPU 环境
+source files/desktop-env/gpu.sh
+
+# 2. 启动 OpenBot(带 fakepci + GPU 参数, DISPLAY 指向已在跑的 X 服务)
+export DISPLAY=:0
+export LD_PRELOAD=/root/.local/lib/electron-shim/fakepci.so
+export FAKE_PCI_FILE=/root/.local/lib/electron-shim/fake-pci-devices
+cd ~/openbot/dist/linux-arm64-unpacked
+./openbot --no-sandbox --disable-dev-shm-usage --ignore-gpu-blocklist
+```
+
+要点：
+- **`fakepci` 不可省。** 不带它，GPU 进程死在 `pcilib: Cannot open /proc/bus/pci/devices`(SELinux 拦)，`exit_code=256` 循环重启，应用最终退出。带后 pcilib 错误从十几条降到 0，GPU 崩溃为 0。
+- `electron-gpu.sh` 自动分档：≤144 代走 kgsl 真硬件，≥145 代走 `swsafe` 软渲染，识别不出版本走 `safe` 兜底。OpenBot 自带的 Chromium 会按版本自动对应，无需手动选参数。
+- **`--no-sandbox --disable-dev-shm-usage`** 是 proot 假 root 下的必备项(chrome-sandbox 需要 setuid root，`/dev/shm` 被绑成了 `/root`)。
+- **`DISPLAY=:0`** 需指向一个已在跑的 X 服务(`/tmp/.X11-unix/X0` 存在)，否则窗口无处落地，进程会秒退。
+- 软件渲染备选：加上 `--disable-gpu` 走 SwiftShader，牺牲性能换稳定。
+
+非致命噪声(可忽略)：`dbus` 连不上系统总线(`/run/dbus/system_bus_socket` 不存在)、keyring/登录相关警告，不影响应用启动。
+
+如果想让 `electron-wrap`/`electron-gpu.sh` 直接管 OpenBot，把 `files/desktop-env/*.sh` 拷贝/软链到 `/root/.config/desktop-env/`（该脚本读配置的固定路径），再用：
+
+```bash
+files/local-lib/electron-shim/electron-wrap ~/openbot/dist/linux-arm64-unpacked/openbot
+```
+
+`electron-wrap` 会 source `gpu.sh` + `electron-gpu.sh`，自动选档并注入 `ELECTRON_GPU_FLAGS`，再 `exec` 真正的二进制。
+
+--- 
+
 ## 视频播放：旧版黑帧与围栏调查（Mesa27修复前）
 
 走 GPU 呈现时视频会整帧全黑。定位这件事的难点在**判据**——`xwd`/`XGetImage` 抓到的黑，到底是真黑还是抓帧伪影？
@@ -329,3 +368,277 @@ A/B（视频窗固定 1920×1080，3 轮交替 ±0.06fps，另 4 次独立复现
 ## 许可
 
 脚本与文档以 MIT 发布。第三方组件（Mesa、TigerVNC、Termux:X11 等）各自遵循其原始许可。
+
+## 各脚本文件详细用法
+
+本节把仓里每个脚本、每个 shim、每个诊断工具的作用、调用时机、依赖项、注意事项一次性讲完。
+
+### 一、显示与 GPU 基础环境（files/desktop-env/）
+
+#### gpu.sh —— GPU 环境变量（必先 source）
+
+**作用**：设置 Vulkan ICD 为 freedreno/Turnip、`vblank_mode=0`（避免 GL 路径锁在刷新率上，glmark2-es2 从 119 分跃升到 1750 分）。**不**全局导出 `MESA_LOADER_DRIVER_OVERRIDE=kgsl`，因为 `--legacy`/`--soft` Xvnc 路线需要没有 kgsl；kgsl 由 `startvnc`/`:1`、`startx11`/`:2`、`display.sh` 分 display 单独开。
+
+**调用**：每个新 shell 首先 source：
+```bash
+source files/desktop-env/gpu.sh
+```
+
+**注意**：`GPU_OFF=1` 或 `LIBGL_ALWAYS_SOFTWARE=1` 会强制软件渲染并提前 return。
+
+#### electron-gpu.sh —— Electron 按 Chromium 版本自动分档
+
+**作用**：读应用自带二进制的 Chrome 大版本（按 `路径|大小|mtime` 的 md5 缓存到 `~/.cache/electron-gpu`，二进制一换 key 自然失效），自动选档：
+  - `≤144` → `kgsl`：不传 `--use-gl`，只加 `--ignore-gpu-blocklist`，配合 fakepci 吃真硬件。
+  - `≥145` → `swsafe`：加 `--enable-unsafe-swiftshader`（Chrome ≥125 硬要求，否则 GPU 进程静默退出），走 SwiftShader 软渲染，稳定不崩。
+  - 识别不出版本 → `safe`：不传 `--use-gl`，加 `--ignore-gpu-blocklist`，兜底。
+  另外可手动选 `off`（无 GPU 无光栅化）、`full`（激进光栅化/零拷贝，慎用，148 代 `--gpu-testing-*` 会起不来）、`egl`（仅排障，有害）。
+
+**调用**：由 `electron-wrap` source，**不要直接执行**（它只导出 `ELECTRON_GPU_FLAGS`，不 `exec` 应用）。
+
+**环境变量**：
+  - `ELECTRON_GPU=off|software|safe|full|egl`：手动覆盖自动分档。
+  - `ELECTRON_FAKEPCI=0`：单独关掉 PCI 伪造 shim。
+  - `ELECTRON_SCALE`：显式设备缩放因子，优先于自动探测；`UI_FIT_DISABLE=1` 恢复 1.5 默认。
+  - `DISPLAY=:1`/`:2`：决定 kgsl 原生路径（两侧都走 kgsl，`:1` 因 zink CreateSwapchainKHR 失败不能走 zink）。
+
+#### display.sh —— 显示目标自动选择（:1 VNC vs :2 Termux:X11）
+
+**作用**：`DISPLAY` 为空或 `:0` 时，自动挑一个活着的 display。`:1` 判 socket `/tmp/.X11-unix/X1` 存在且 `/root/.vnc/localhost:1.pid` 里的进程还活着（socket 可能残留）；`:2` 判 socket 存在（宿主 Android App 内 X server，容器内 /proc 看不到，socket 是唯一信号）。两个都活着时，若 `DISPLAY_AUTO=1` 且 `/root/工具箱/sh/xidle` 可执行，按 XScreenSaver 空闲毫秒选谁小用谁；否则回退 `:1` 优先。零 fork，不扫 `/proc`。
+
+**调用**：
+```bash
+source files/desktop-env/display.sh
+echo $DISPLAY   # :1 或 :2
+```
+
+#### cursor-sync.sh —— 光标主题与大小同步到 X 层
+
+**作用**：读 xfconf `/Gtk/CursorThemeName`、`/Gtk/CursorThemeSize`（D-Bus 总线从该 display 上的 xfsettingsd  environ 借），merge 到 xrdb `Xcursor.theme/size/theme_core`，再 `xsetroot -cursor_name left_ptr` 重设根窗光标。**只读 xfconf，不设 `XCURSOR_*` 环境变量**，GUI 始终是唯一真源。兜底链：xfconf → xrdb 现值 → 保守默认 Adwaita/48，失败会明确说出来而非静默。
+
+**调用**：
+```bash
+files/desktop-env/cursor-sync.sh        # 用当前 $DISPLAY
+files/desktop-env/cursor-sync.sh :1 :2   # 指定多个 display
+```
+
+**注意**：已打开的窗口在创建时就定好了光标，不会立刻变；根窗/桌面立刻生效，其余应用重开即可。会话启动时由 `startx11(:2)` / `~/.vnc/xstartup(:1)` 调用，也可随时手动跑一次立即生效。
+
+#### im.sh —— 中文输入法环境（ibus + libpinyin）
+
+**作用**：导出 `GTK_IM_MODULE=ibus`、`QT_IM_MODULE=ibus`、`XMODIFIERS=@im=ibus`、`QT4_IM_MODULE=ibus`、`CLUTTER_IM_MODULE=ibus`。选 ibus 而非 fcitx5，因为 ibus 框架已装，只缺引擎（装 ibus-libpinyin 仅新增 6 个包），fcitx5 全家桶要新装 75 个包。首次用可能要先跑 `ibus-setup` 添加“智能拼音”，切换快捷键默认 Ctrl+Space。
+
+**调用**：在 `startx11(:2)` / `~/.vnc/xstartup(:1)` 起桌面前 source；也可在交互 shell 手动 source。
+
+#### exit.sh —— 退出清理（可选，交互 shell）
+
+**作用**：覆盖内建 `exit`，在离开前杀掉 `/tmp/xfce.pid` 记录的 XFCE 进程树、`Xtigervnc`、`termux.x11`，避免 exit 卡住或留下僵尸显示服务。只在交互 shell 生效，不影响 claude wrapper 子进程。
+
+**调用**：
+```bash
+source files/desktop-env/exit.sh
+exit   # 触发清理后离开
+```
+
+#### apps.sh —— 各应用运行时环境
+
+**作用**：`LANG=zh_CN.UTF-8`、`LANGUAGE=zh_CN.UTF-8`、`XDG_RUNTIME_DIR=/tmp/runtime-root`、`QT_QPA_PLATFORM=xcb`、`QT_AUTO_SCREEN_SCALE_FACTOR=1`、`TMPDIR=/tmp`、`PULSE_SERVER=127.0.0.1`；VLC 插件路径；DBUS 系统总线（socket 存在才设）；Electron/Firefox 关沙箱、关游戏手柄/HID；`SHELL` 修成 `/etc/shells` 里的绝对路径（避免 pkexec rc=127）。
+
+**调用**：`~/.bashrc` 登录 shell 时 source，新桌面会话生效。
+
+### 二、Electron 启动（files/local-lib/electron-shim/）
+
+#### fakepci.c / fakepci.so —— PCI 枚举伪造 shim（Electron GPU 的决定性开关）
+
+**作用**：`LD_PRELOAD` 拦截 `fopen`/`fopen64`/`open`/`open64`，把对 `/proc/bus/pci/devices` 的访问重定向到 `$FAKE_PCI_FILE` 指向的普通文件（内容是内核 `drivers/pci/proc.c` 的 `show_device` 格式，本机是一条 `msm` Adreno 条目）。其余路径原样透传。只在被 `LD_PRELOAD` 时生效，对系统零影响。
+
+**原因**：proot 容器里 `/proc/bus/pci/devices` 被 SELinux 拦（EACCES，不是 ENOENT），Chromium GPU 进程枚举 PCI 为空就直接判“无 GPU”，`exit_code=256` 循环重启，应用最终退出。挂上 fakepci 后 GPU 进程会持有 2~3 个 `/dev/kgsl-3d0` fd（真硬件）。
+
+**安装**：
+```bash
+mkdir -p /root/.local/lib/electron-shim
+cp files/local-lib/electron-shim/fakepci.so files/local-lib/electron-shim/fake-pci-devices /root/.local/lib/electron-shim/
+```
+
+**重新编译**：
+```bash
+gcc -shared -fPIC -o /root/.local/lib/electron-shim/fakepci.so files/local-lib/electron-shim/fakepci.c
+```
+
+**aarch64 注意**：`fakepci.c` **务必 `#include <stdlib.h>`**。少了它，`getenv` 被当成返回 `int` 的隐式声明，64 位指针截成 32 位，读到的环境变量是乱码，只在 arm64 上复现。
+
+#### electron-wrap —— 通用 Electron 启动包装
+
+**作用**：proot 假 root 下 Electron 必须 `--no-sandbox`（chrome-sandbox 需 setuid root，假 root 位不生效，裸跑报 "Running as root without --no-sandbox is not supported"）和 `--disable-dev-shm-usage`（`/dev/shm` 被 `start.sh` 绑成了 `/root`）。`BIN` 必须在 source `electron-gpu.sh` **之前**取到，以便按二进制 Chrome 版本自动分档。幂等注入：传进来的参数里已含 `--no-sandbox`/`--disable-dev-shm-usage` 则不重复加。有 `ELECTRON_GPU_FLAGS` 就用它那套，否则退回最小注入。
+
+**前提**：`/root/.config/desktop-env/gpu.sh` 和 `electron-gpu.sh` 必须存在（该脚本读的固定路径）。仓里的真实文件在 `files/desktop-env/`，需先拷贝或软链过去。
+
+**调用**：
+```bash
+# 前置：把 configs 装到固定路径
+mkdir -p /root/.config/desktop-env
+ln -sf /home/delms/gpu-desktop-for-android-container/files/desktop-env/gpu.sh /root/.config/desktop-env/gpu.sh
+ln -sf /home/delms/gpu-desktop-for-android-container/files/desktop-env/electron-gpu.sh /root/.config/desktop-env/electron-gpu.sh
+# 启动
+export DISPLAY=:0
+export LD_PRELOAD=/root/.local/lib/electron-shim/fakepci.so
+export FAKE_PCI_FILE=/root/.local/lib/electron-shim/fake-pci-devices
+files/local-lib/electron-shim/electron-wrap /path/to/electron/app
+```
+
+### 三、视频播放呈现策略（tools/）
+
+#### present-policy.sh —— 安全上屏策略（只定义函数，source 不改当前环境）
+
+**作用**：解决 GL/EGL+x11egl+kgsl 原生 DRI3 路径下 20%~30% 帧整窗全黑（无 `xshmfence` 围栏，X 服务端拷半成品 dmabuf）。三种绕法，按开销从省到贵：
+  ① 应用有纯 X 输出开关 → `vlc --vout=xcb_x11`；
+  ② 应用有 Vulkan 输出开关 → `mpv --vo=gpu-next --gpu-api=vulkan --gpu-context=x11vk`；
+  ③ 应用只有 GL（没开关）→ `MESA_LOADER_DRIVER_OVERRIDE=zink`（GL→Vulkan→Turnip，present 走带围栏的 Vulkan WSI，只需 1 个环境变量）。
+  `:1` VNC 侧 Xtivnc-dri3 没注册 fd-fence 后端，Vulkan 原生 present 直接失败，必须 `MESA_VK_WSI_DEBUG=sw`（改走 MIT-SHM）。`:2` Termux:X11 有 fd-fence，不需要 sw。
+
+**函数**：`present_policy_disp`、`present_policy_server`、`present_policy_env`、`present_policy_gl_safe`、`present_policy_args <mpv|vlc>`。
+
+#### present-run.sh —— 通用“安全上屏”启动器
+
+**作用**：先套 `present-policy.sh` 的绕法③（zink，必要时 `MESA_VK_WSI_DEBUG=sw`），再 `exec` 后面的命令。给只会用 OpenGL、又没有输出后端开关的程序用。实测 0 闪烁。
+
+**调用**：
+```bash
+tools/present-run <命令> [参数...]
+PRESENT_POLICY=0 tools/present-run <命令>   # 等于直接跑该命令，跳过策略
+```
+也可直接写进 `.desktop` 的 `Exec=`，例如 `Exec=present-run kylin-video-new %U`。
+
+#### mpv-wrap.sh —— mpv 默认输出包装
+
+**作用**：`~/.local/bin/mpv` → 本文件，固定执行 `/usr/bin/mpv`，避免 PATH 递归。`:1`/`:2` 默认用 `xcb_x11` 输出（避开 GL 黑帧）；显式 `--vo`/`-V`/`--no-video`/`--gpu-*`/`--vulkan-*`/`--opengl-*`/配置相关参数会关闭自动选择，原样透传。非视频/查询/编码任务原样透传，不修改全局 GPU 环境。`MPV_VO_AUTO=0` 关闭自动选择。
+
+**调用**：`ln -sf tools/mpv-wrap.sh ~/.local/bin/mpv`，然后正常用 `mpv`。
+
+#### vlc-wrap.sh —— VLC 顶层包装
+
+**作用**：`:1`(VNC)与`:2`(Termux:X11)默认用 `xcb_x11` 输出（GL 输出有重复帧，实测 xcb_x11 通过视频验收）。`VLC_VOUT_AUTO=0` 关闭自动选择；显式 `--vout`/`-V`/`-V?*`/`--no-video` 优先，`--` 后全是媒体参数。内层本体在 `/root/.local/lib/vlc-shim/vlc-core.sh`，**绝不能再指向 `/usr/local/bin/vlc`**（那是本文件自身，会无限递归）。
+
+**调用**：`ln -sf tools/vlc-wrap.sh ~/.local/bin/vlc`（和 `/usr/local/bin/vlc`），然后正常用 `vlc`。
+
+### 四、诊断与测试（tools/）
+
+#### probe-all.sh —— 本地并发诊断（不消耗 API，只读）
+
+**作用**：跑多个独立探针，每个输出写到 `/tmp/probe-out/<名字>.txt`，最后统一汇总。全部只读，不改任何文件，不装任何东西；并发跑但有 `MAXJOBS=6` 上限，避免拖死手机；不做全盘 `find`，一律 `bounded -maxdepth`；`pkill`/`pgrep` 一律用方括号写法防止匹配到自己 shell。
+
+**探针**：`gl_paths vk_present displays apps_entry overlay_shims locale_l10n spark_store linglong services vnc_state electron_hooks aria2 disk_pkg`。
+
+**调用**：
+```bash
+tools/probe-all.sh --list   # 列出所有探针
+tools/probe-all.sh          # 跑全部
+tools/probe-all.sh gl_paths # 只跑某一个
+```
+
+#### regression-test.sh —— 应用全面回归测试
+
+**作用**：回答四个问题，在 `:1`(VNC) 和 `:2`(Termux:X11) 两套显示上分别验：
+  ① 能不能打开（启动后存活 + 是否真有窗口）；
+  ② 有没有走 GPU（进程 fd 里是否有 `/dev/kgsl-3d0`，比 glxinfo 更硬）；
+  ③ 汉化到不到位（`.desktop` 有无 `Name[zh_CN]` + 有无 zh_CN `.mo/.qm`）；
+  ④ 防不防更新覆盖（入口是否走用户级 override 或 `/usr/local/bin` 包装）。
+
+**调用**：
+```bash
+tools/regression-test.sh           # 全量，两个 display 都测
+tools/regression-test.sh :1        # 只测 :1
+tools/regression-test.sh :1 vlc    # 只测 :1 上的 vlc
+tools/regression-test.sh --static  # 只做静态检查，不启动应用（快）
+tools/regression-test.sh --list    # 列出会测哪些应用
+WAIT=6 tools/regression-test.sh    # 每个应用等几秒再判定
+```
+
+**设计**：每个应用启动 `${WAIT}` 秒后判定，然后按 PID 精确杀进程组（不用 `pkill -f`，避免自杀 exit 144）。结果写 `/tmp/regression/`。
+
+#### app-launch-test.sh —— 所有 .desktop 启动实测
+
+**作用**：逐个 `/usr/share/applications/*.desktop` 启动，等 `$WAIT` 秒，判断进程能否存活（存活 = 能打开；秒退/崩溃 = 打不开）。跳过会话/关机/锁屏类（会真的把桌面关掉）和 xfce 自带视频（用户说不修）。
+
+**调用**：
+```bash
+WAIT=6 tools/app-launch-test.sh
+# 报告在 /tmp/app_launch_report.txt，每行 OK / MISS / SKIP
+```
+
+#### xwdjudge.py —— xwd 黑块/纯色判定（无 PIL 依赖）
+
+**作用**：直接解析 xwd ZPixmap 数据，判据：有画面 = 唯一色数 > 500 且 最多色占比 < 92%。按 8x8 网格统计每块唯一色数与均值亮度，区分整屏黑/纯色、局部黑块。
+
+**调用**：
+```bash
+# 先抓一帧：xwd -root -display :1 > /tmp/frame.xwd
+tools/xwdjudge.py /tmp/frame.xwd [标签]
+```
+
+#### xwd2png.py —— xwd → PNG（无 PIL/convert）
+
+**作用**：本机没 PIL 也没 ImageMagick，纯标准库把 xwd 转 PNG，可选缩放倍数分母（默认 2）。
+
+**调用**：
+```bash
+tools/xwd2png.py in.xwd out.png [分母]
+```
+
+#### measure-lib.sh —— 测量纪律工具库
+
+**作用**：source 后提供归一化、验证器、交错采样、中位数等测量函数，避免“分块跑、无验证器、均值被降频尖峰拽走”的问题。
+
+**函数**：`m_display_px <display>`、`m_norm <数值> <display>`、`m_compute_sample`、`m_validate_init/add/verdict`、`m_interleave "<命令>" <轮数> <函数>`、`m_median <数...>`、`m_self_check_hint`。
+
+**调用**：
+```bash
+source tools/measure-lib.sh
+m_display_px :1
+```
+
+### 五、宿主侧清理（tools/）
+
+#### termux-clean.sh —— Termux 侧垃圾清理（默认预览）
+
+**作用**：在 Termux 侧运行，默认只预览（dry-run），加 `--apply` 才真删。永不触碰：`~/Ubuntu`（proot 根）、`~/.config/gpt_claude_ai`（密钥）、`~/storage`、`~/start.sh`。清理 apt 包缓存、`usr/tmp` 临时文件（跳过 proot-*/codex-* 运行时文件、`battery.json`、`pulse-*`、`.X11-unix`、`.X*`）、用户缓存等。`find` 结果 NUL 分隔，路径带空格/通配符不拆。
+
+**调用**：
+```bash
+tools/termux-clean.sh          # 预览，不删除
+tools/termux-clean.sh --apply  # 真正删除
+```
+
+## 完整启动顺序（新会话）
+
+```bash
+# 0. fakepci shim（只需一次）
+must run from repo root:
+cd /home/delms/gpu-desktop-for-android-container
+mkdir -p /root/.local/lib/electron-shim
+cp files/local-lib/electron-shim/fakepci.so files/local-lib/electron-shim/fake-pci-devices /root/.local/lib/electron-shim/
+
+# 1. 基础环境
+export DISPLAY=:0
+source files/desktop-env/gpu.sh
+source files/desktop-env/display.sh
+source files/desktop-env/im.sh
+source files/desktop-env/apps.sh
+
+# 2. 光标（可选）
+python3 tools/make-hidpi-cursor.py vintage vintage-hidpi 24,32,48,64,96,128
+files/desktop-env/cursor-sync.sh :1 :2
+
+# 3. 启动 OpenBot（Electron，带 fakepci + GPU 参数）
+cd ~/openbot/dist/linux-arm64-unpacked
+# ★把 fakepci 只挂到 Electron 本身，别挂到 python/bash/mpv/vlc，否则会报库不可访问
+export LD_PRELOAD=/root/.local/lib/electron-shim/fakepci.so
+export FAKE_PCI_FILE=/root/.local/lib/electron-shim/fake-pci-devices
+./openbot --no-sandbox --disable-dev-shm-usage --ignore-gpu-blocklist
+# 软件渲染备选：追加 --disable-gpu
+```
+
+**非致命噪声（可忽略）**：`dbus` 连不上系统总线 `/run/dbus/system_bus_socket`、keyring/登录相关警告，不影响应用启动。
+
+**风险点**：`electron-wrap`、`mpv-wrap`、`vlc-wrap`、`present-run` 依赖的 symlink 和内层二进制（`~/.local/bin/`、`/root/.local/lib/` 下）需手动建好才能用；`:0`/`:1`/`:2` 必须有一个活着的 X 服务（`/tmp/.X11-unix/X< n >` 存在），否则窗口无处落地，进程秒退。
+

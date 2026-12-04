@@ -1,7 +1,9 @@
 # desktop-env/apps.sh —— 各应用运行时环境 (来自历史 .bashrc, 新机沿用)
 # 语言(历史 .bashrc 显式导出 LANG/LANGUAGE)
-export LANG=zh_CN.UTF-8
-export LANGUAGE=zh_CN.UTF-8
+export LANG=en_US.UTF-8
+export LANGUAGE=en_US.UTF-8
+export LC_ALL=en_US.UTF-8
+export TZ=Asia/Manila
 # runtime 目录
 export XDG_RUNTIME_DIR=/tmp/runtime-root
 [ -d "$XDG_RUNTIME_DIR" ] || { mkdir -p "$XDG_RUNTIME_DIR"; chmod 700 "$XDG_RUNTIME_DIR"; }
