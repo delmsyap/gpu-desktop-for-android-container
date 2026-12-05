@@ -48,6 +48,8 @@
 
 驱动本身请用 [**lfdevs/mesa-for-android-container**](https://github.com/lfdevs/mesa-for-android-container) 的 Release，本仓不重复造。
 
+Questing ARM64 的 Mesa 27 安装、校验与回滚步骤见[专用文档](docs/mesa-installation.md)。
+
 ---
 
 ## 宿主侧：Termux 与 Termux:X11

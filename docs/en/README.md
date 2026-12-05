@@ -35,6 +35,8 @@ This repo is not the driver — it's **the layer above the driver**: how to brin
 
 For the driver itself use a Release from [**lfdevs/mesa-for-android-container**](https://github.com/lfdevs/mesa-for-android-container); this repo doesn't rebuild it.
 
+Questing ARM64 Mesa 27 install, verification, and rollback steps are in the [dedicated guide](../../docs/mesa-installation.md).
+
 ---
 
 ## The host side: Termux and Termux:X11
