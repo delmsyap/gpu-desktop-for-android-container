@@ -125,10 +125,10 @@ Chromium 各代对 `--use-gl` 的实现允许列表不同，一套参数不可�
 | Chromium 主版本 | 档位 | 参数策略 | 实测结果 |
 | :-: | :-: | :-- | :-- |
 | **≤ 144** | `kgsl` | 不传 `--use-gl`，加 `--ignore-gpu-blocklist` | ✔ 真实硬件 GL，GPU 进程持有 kgsl fd |
-| **≥ 145** | `swsafe` | 同上，另加 `--enable-unsafe-swiftshader` | SwiftShader 软渲染，稳定不崩 |
+| **≥ 145** | `swsafe` | 同上，另加 `--enable-unsafe-swiftshader` | 硬件失败时允许 SwiftShader 回退；不强制软件渲染 |
 | **识别不出** | `safe` | 不传 `--use-gl`，加 `--ignore-gpu-blocklist` | 跟随 Chromium 自身判定 |
 
-这是保守自动档，不代表硬件能力上限。OpenBot 0.82 自带 Chromium 156，显式设 `ELECTRON_GPU=kgsl` 后已实测使用 KGSL；其他新版本仍需逐个验证。
+这是保守自动档，不代表硬件能力上限。当前 OpenBot 0.84.1 / Chromium 156 测试确认 `ELECTRON_GPU=kgsl` 使用 freedreno FD650、启用 GPU compositing，GPU 进程零崩溃；未验证帧率或 UI 正确性。
 
 另有 `off` / `full` / `egl` 三档供手动排障。`ELECTRON_FAKEPCI=0` 可临时关掉 shim。
 
@@ -231,15 +231,16 @@ OpenBot 是打包好的 Electron 应用。先按上面的步骤安装 shim 和�
 
 ```bash
 DISPLAY=:0 ELECTRON_SCALE=1 OPENBOT_DISABLE_GPU=0 ELECTRON_GPU=kgsl \
-MESA_LOADER_DRIVER_OVERRIDE=kgsl EGL_PLATFORM=x11 \
+MESA_LOADER_DRIVER_OVERRIDE=kgsl EGL_PLATFORM=x11 LIBGL_ALWAYS_SOFTWARE=0 \
 /root/.local/lib/electron-shim/electron-wrap \
 /home/delms/openbot/dist/linux-arm64-unpacked/openbot --password-store=gnome-libsecret
 ```
 
 要点：
 - **`fakepci` 不可省。** `electron-wrap` 会加载它，供 Chromium GPU 进程读取 PCI 设备信息。
-- OpenBot 0.82 自带 Chromium 156。自动档仍选 SwiftShader；显式设 `ELECTRON_GPU=kgsl` 后已实测启用 KGSL，GPU 进程持有 `/dev/kgsl-3d0` 文件描述符，持续运行超过两分钟且没有 GPU 崩溃。
+- 当前 OpenBot 0.84.1 / Chromium 156 报告 freedreno FD650、启用 GPU compositing，GPU 进程零崩溃；未验证帧率或 UI 正确性。
 - **`ELECTRON_SCALE=1`** 关闭包装脚本默认的 1.5 倍缩放。**`OPENBOT_DISABLE_GPU=0`** 关闭 OpenBot 自身的 GPU 禁用标记。
+- `DISPLAY=:0` 按 Termux:X11 配置 GPU 环境。`LIBGL_ALWAYS_SOFTWARE=0` 防止继承的软件渲染请求覆盖硬件档。
 - **`--no-sandbox --disable-dev-shm-usage`** 是 proot 假 root 下的必备项(chrome-sandbox 需要 setuid root，`/dev/shm` 被绑成了 `/root`)。
 - **`DISPLAY=:0`** 必须指向正在运行的 X 服务。
 
@@ -253,7 +254,7 @@ cat > ~/.local/share/applications/openbot.desktop <<'EOF'
 [Desktop Entry]
 Type=Application
 Name=OpenBot
-Exec=/usr/bin/env ELECTRON_SCALE=1 OPENBOT_DISABLE_GPU=0 ELECTRON_GPU=kgsl MESA_LOADER_DRIVER_OVERRIDE=kgsl EGL_PLATFORM=x11 /root/.local/lib/electron-shim/electron-wrap /home/delms/openbot/dist/linux-arm64-unpacked/openbot %u
+Exec=/usr/bin/env ELECTRON_SCALE=1 OPENBOT_DISABLE_GPU=0 ELECTRON_GPU=kgsl MESA_LOADER_DRIVER_OVERRIDE=kgsl EGL_PLATFORM=x11 LIBGL_ALWAYS_SOFTWARE=0 /root/.local/lib/electron-shim/electron-wrap /home/delms/openbot/dist/linux-arm64-unpacked/openbot %u
 Terminal=false
 NoDisplay=true
 DBusActivatable=false
@@ -399,7 +400,7 @@ source files/desktop-env/gpu.sh
 
 **作用**：读应用自带二进制的 Chrome 大版本（按 `路径|大小|mtime` 的 md5 缓存到 `~/.cache/electron-gpu`，二进制一换 key 自然失效），自动选档：
   - `≤144` → `kgsl`：不传 `--use-gl`，只加 `--ignore-gpu-blocklist`，配合 fakepci 吃真硬件。
-  - `≥145` → `swsafe`：保守自动回退；加 `--enable-unsafe-swiftshader`（Chrome ≥125 硬要求），走 SwiftShader。OpenBot Chromium 156 显式 `ELECTRON_GPU=kgsl` 已验证硬件路径。
+  - `≥145` → `swsafe`：保守自动档；加 `--enable-unsafe-swiftshader`（Chrome ≥125 硬要求），允许硬件初始化失败时回退 SwiftShader，不强制软件渲染。
   - 识别不出版本 → `safe`：不传 `--use-gl`，加 `--ignore-gpu-blocklist`，兜底。
   另外可手动选 `off`（无 GPU 无光栅化）、`full`（激进光栅化/零拷贝，慎用，148 代 `--gpu-testing-*` 会起不来）、`egl`（仅排障，有害）。
 
@@ -642,7 +643,7 @@ files/desktop-env/cursor-sync.sh :1 :2
 
 # 3. 启动 OpenBot（包装器只给 Electron 进程加载 fakepci）
 ELECTRON_SCALE=1 OPENBOT_DISABLE_GPU=0 ELECTRON_GPU=kgsl \
-MESA_LOADER_DRIVER_OVERRIDE=kgsl EGL_PLATFORM=x11 \
+MESA_LOADER_DRIVER_OVERRIDE=kgsl EGL_PLATFORM=x11 LIBGL_ALWAYS_SOFTWARE=0 \
 /root/.local/lib/electron-shim/electron-wrap \
 /home/delms/openbot/dist/linux-arm64-unpacked/openbot --password-store=gnome-libsecret
 ```

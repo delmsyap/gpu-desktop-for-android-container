@@ -112,12 +112,12 @@ Chromium generations differ in which `--use-gl` implementations they allow, so n
 | Chromium major | Tier | Flag strategy | Measured result |
 | :-: | :-: | :-- | :-- |
 | **≤ 144** | `kgsl` | no `--use-gl`, add `--ignore-gpu-blocklist` | ✔ real hardware GL, GPU process holds a kgsl fd |
-| **≥ 145** | `swsafe` | same, plus `--enable-unsafe-swiftshader` | SwiftShader, software but stable |
+| **≥ 145** | `swsafe` | same, plus `--enable-unsafe-swiftshader` | permits SwiftShader fallback after hardware failure; does not force software rendering |
 | **undetected** | `safe` | no `--use-gl`, add `--ignore-gpu-blocklist` | defers to Chromium's own judgement |
 
 There are also `off` / `full` / `egl` tiers for manual debugging. `ELECTRON_FAKEPCI=0` disables the shim.
 
-This is a conservative automatic default, not a hardware ceiling. OpenBot 0.82 bundles Chromium 156 and was verified with KGSL when explicitly launched with `ELECTRON_GPU=kgsl`; validate other newer builds individually.
+This is a conservative automatic default, not a hardware ceiling. OpenBot 0.84.1 / Chromium 156 currently reports the freedreno FD650 renderer with GPU compositing enabled and zero GPU process crashes under `ELECTRON_GPU=kgsl`; frame rate and UI correctness remain unverified.
 
 > [!CAUTION]
 > **`--use-gl=egl` looks harmless and isn't.** Adding it on Chrome 120 *dropped* the app from real hardware to SwiftShader, with three crashes along the way. So the right answer for the `safe` tier is to **pass nothing** and let Chromium decide.
@@ -215,18 +215,19 @@ OpenBot bundles Electron. After installing the shim and launcher scripts above, 
 
 ```bash
 DISPLAY=:0 ELECTRON_SCALE=1 OPENBOT_DISABLE_GPU=0 ELECTRON_GPU=kgsl \
-MESA_LOADER_DRIVER_OVERRIDE=kgsl EGL_PLATFORM=x11 \
+MESA_LOADER_DRIVER_OVERRIDE=kgsl EGL_PLATFORM=x11 LIBGL_ALWAYS_SOFTWARE=0 \
 /root/.local/lib/electron-shim/electron-wrap \
 /home/delms/openbot/dist/linux-arm64-unpacked/openbot --password-store=gnome-libsecret
 ```
 
 - `electron-wrap` loads `fakepci` for Chromium's GPU process and adds the proot-required `--no-sandbox` and `--disable-dev-shm-usage` flags.
-- OpenBot 0.82 bundles Chromium 156. The automatic tier still selects SwiftShader; explicitly setting `ELECTRON_GPU=kgsl` was verified to use KGSL, with `/dev/kgsl-3d0` descriptors held by the GPU process for over two minutes without GPU crashes.
+- OpenBot 0.84.1 / Chromium 156 reports the freedreno FD650 renderer, GPU compositing enabled, and zero GPU process crashes; frame rate and UI correctness remain unverified.
 - `ELECTRON_SCALE=1` prevents the wrapper's default 1.5× UI scaling. `OPENBOT_DISABLE_GPU=0` clears OpenBot's GPU-disable marker.
+- `DISPLAY=:0` uses the Termux:X11 GPU profile. `LIBGL_ALWAYS_SOFTWARE=0` prevents an inherited software-rendering request from overriding hardware mode.
 - `DISPLAY=:0` must point to a running X server. When launched outside the desktop shell, `electron-wrap` obtains the XFCE session bus address from `xfsettingsd` on the same display. Linux `openbot://` registration uses the XDG desktop association, not the system bus. If first launch did not register it, create `~/.local/share/applications/openbot.desktop` with `MimeType=x-scheme-handler/openbot;`, `DBusActivatable=false`, and this `Exec` value, then run `xdg-mime default openbot.desktop x-scheme-handler/openbot`:
 
   ```ini
-  Exec=/usr/bin/env ELECTRON_SCALE=1 OPENBOT_DISABLE_GPU=0 ELECTRON_GPU=kgsl MESA_LOADER_DRIVER_OVERRIDE=kgsl EGL_PLATFORM=x11 /root/.local/lib/electron-shim/electron-wrap /home/delms/openbot/dist/linux-arm64-unpacked/openbot %u
+  Exec=/usr/bin/env ELECTRON_SCALE=1 OPENBOT_DISABLE_GPU=0 ELECTRON_GPU=kgsl MESA_LOADER_DRIVER_OVERRIDE=kgsl EGL_PLATFORM=x11 LIBGL_ALWAYS_SOFTWARE=0 /root/.local/lib/electron-shim/electron-wrap /home/delms/openbot/dist/linux-arm64-unpacked/openbot %u
   ```
 
 The system D-Bus is still not started by this repo, so keyring services that need it may remain unavailable.

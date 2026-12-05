@@ -45,7 +45,7 @@ for _el_arg in "$@"; do
 done
 unset _el_arg
 
-# ── 按 display 分流: :1(TigerVNC+DRI3补丁) 与 :2(Termux:X11) 的呈现路径不同 ──
+# ── 按 display 分流: :0/:2(Termux:X11) 与 :1(TigerVNC+DRI3补丁) 的呈现路径不同 ──
 _d="${DISPLAY:-:1}"
 case "$_d" in
   :1|:1.*)
@@ -54,7 +54,7 @@ case "$_d" in
     #   所以这里和其它应用一样必须走 kgsl 原生, 不能让它落到 zink。
     _EL_DISP_ENV="MESA_LOADER_DRIVER_OVERRIDE=kgsl EGL_PLATFORM=x11 LIBGL_ALWAYS_SOFTWARE=0"
     ;;
-  :2|:2.*)
+  :0|:0.*|:2|:2.*)
     # Termux:X11 侧: 原生 DRI3 + Present, 还有 AHardwareBuffer 零拷贝通道, 天花板更高。
     _EL_DISP_ENV="MESA_LOADER_DRIVER_OVERRIDE=kgsl EGL_PLATFORM=x11 LIBGL_ALWAYS_SOFTWARE=0"
     ;;
@@ -71,22 +71,7 @@ esac
 #   只劫持这一个路径, 其余原样透传。
 #   ★LD_PRELOAD 用【追加】不用覆盖 —— VLC 等应用也在用 LD_PRELOAD shim, 别互相顶掉。
 _EL_SHIM=/root/.local/lib/electron-shim
-if [ "$_EL_SOFTWARE" = 1 ]; then
-  # 重复source时仅移除本策略的fakepci，保留调用方的其它preload。
-  _el_preloads=(); _el_kept=()
-  IFS=': ' read -r -a _el_preloads <<< "${LD_PRELOAD:-}"
-  for _el_lib in "${_el_preloads[@]}"; do
-    [ "$_el_lib" = "$_EL_SHIM/fakepci.so" ] || _el_kept+=("$_el_lib")
-  done
-  if [ "${#_el_kept[@]}" -gt 0 ]; then
-    printf -v LD_PRELOAD '%s:' "${_el_kept[@]}"
-    export LD_PRELOAD="${LD_PRELOAD%:}"
-  else
-    unset LD_PRELOAD
-  fi
-  [ "${FAKE_PCI_FILE:-}" = "$_EL_SHIM/fake-pci-devices" ] && unset FAKE_PCI_FILE
-  unset _el_preloads _el_kept _el_lib
-elif [ "${ELECTRON_FAKEPCI:-1}" = 1 ] && [ -f "$_EL_SHIM/fakepci.so" ] && [ -f "$_EL_SHIM/fake-pci-devices" ]; then
+if [ "${ELECTRON_FAKEPCI:-1}" = 1 ] && [ -f "$_EL_SHIM/fakepci.so" ] && [ -f "$_EL_SHIM/fake-pci-devices" ]; then
   case ":${LD_PRELOAD:-}:" in
     *":$_EL_SHIM/fakepci.so:"*) : ;;                      # 已挂: 幂等
     *) export LD_PRELOAD="$_EL_SHIM/fakepci.so${LD_PRELOAD:+:$LD_PRELOAD}" ;;
@@ -151,9 +136,9 @@ case "$_EL_MODE" in
     ELECTRON_GPU_FLAGS="$_EL_BASE --ignore-gpu-blocklist"
     ;;
   swsafe)
-    # ★软件可用档(自动分给 ≥145 代): 适用于硬件初始化失败的 Chromium 构建。
+    # ★软件回退可用档(自动分给 ≥145 代): 允许 Chromium 在硬件初始化失败时用 SwiftShader。
     #   --enable-unsafe-swiftshader 是 Chrome ≥125 的硬要求, 不加则 GpuInit 静默失败 → 崩 3 次 → GL 全关。
-    #   加了之后: 崩溃 0, WebGL/WebGPU/Canvas 从 disabled_off 变 unavailable_software(软件可用)。
+    #   此开关只允许 SwiftShader，不强制软件渲染；硬件初始化成功时仍可用硬件。
     ELECTRON_GPU_FLAGS="$_EL_BASE --ignore-gpu-blocklist --enable-unsafe-swiftshader"
     ;;
   full)
